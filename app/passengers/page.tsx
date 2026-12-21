@@ -1,10 +1,15 @@
+
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
-import { collection, getDocs } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+import Image from "next/image";
+import { collection, getDocs, Timestamp } from "firebase/firestore";
+import { auth, db } from "@/lib/firebase";
 import AdminGate from "@/components/AdminGate";
+
+
+type DateValue = Timestamp | Date | string | null | undefined;
+
 
 type Passenger = {
   id: string;
@@ -16,299 +21,686 @@ type Passenger = {
   accountStatus?: string;
   verificationStatus?: string;
   verification?: string;
-  createdAt?: { toDate?: () => Date } | Date | string;
+  createdAt?: DateValue;
 };
 
 type Booking = {
+  id: string;
   passengerId?: string;
+  userId?: string;
   totalAmount?: number;
   paymentStatus?: string;
 };
 
-export default function PassengersPage() {
+type Verification = {
+  userId?: string;
+  documentType?: string;
+  images?: Record<string, { publicId?: string; assetId?: string }>;
+  status?: string;
+  rejectionReason?: string;
+  submittedAt?: DateValue;
+  reviewedAt?: DateValue;
+  reviewedBy?: string;
+};
+
+type Filter =
+  | "all"
+  | "pending"
+  | "verified"
+  | "rejected"
+  | "unsubmitted";
+
+const API = "https://gs-backend-5tii.onrender.com";
+
+function dateText(value: DateValue) {
+  if (!value) return "—";
+
+  try {
+    const date =
+      value instanceof Timestamp
+        ? value.toDate()
+        : value instanceof Date
+          ? value
+          : new Date(value);
+
+    return Number.isNaN(date.getTime())
+      ? "—"
+      : date.toLocaleDateString();
+  } catch {
+    return "—";
+  }
+}
+
+function statusOf(
+  passenger: Passenger,
+  verification?: Verification
+) {
+  const status =
+    verification?.status ||
+    passenger.verificationStatus ||
+    passenger.verification ||
+    "";
+
+  if (status === "verified" || status === "approved") {
+    return "verified";
+  }
+
+  if (status === "rejected") return "rejected";
+  if (status === "pending") return "pending";
+
+  return "unsubmitted";
+}
+
+function Status({ value }: { value: string }) {
+  const styles: Record<string, string> = {
+    verified: "bg-blue-100 text-blue-800",
+    pending: "bg-amber-100 text-amber-800",
+    rejected: "bg-red-100 text-red-800",
+    unsubmitted: "bg-slate-100 text-slate-600",
+  };
+
+  const labels: Record<string, string> = {
+    verified: "Verified",
+    pending: "Pending review",
+    rejected: "Rejected",
+    unsubmitted: "Not submitted",
+  };
+
+  return (
+    <span
+      className={`inline-flex rounded-full px-3 py-1 text-xs font-bold ${
+        styles[value] || styles.unsubmitted
+      }`}
+    >
+      {labels[value] || value}
+    </span>
+  );
+}
+
+function PassengersContent() {
   const [passengers, setPassengers] = useState<Passenger[]>([]);
   const [bookings, setBookings] = useState<Booking[]>([]);
+  const [verifications, setVerifications] = useState<
+    Record<string, Verification>
+  >({});
+
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState("all");
+  const [filter, setFilter] = useState<Filter>("all");
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const [selected, setSelected] = useState<Passenger | null>(null);
+  const [documentUrls, setDocumentUrls] = useState<
+    Record<string, string>
+  >({});
+  const [loadingDocuments, setLoadingDocuments] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
+  const [notice, setNotice] = useState("");
+
+  const loadData = useCallback(async (quiet = false) => {
+    if (quiet) setRefreshing(true);
+    else setLoading(true);
+
     setError("");
 
     try {
-      const [userSnapshot, bookingSnapshot] = await Promise.all([
-        getDocs(collection(db, "users")),
-        getDocs(collection(db, "bookings")),
-      ]);
+      const [usersSnap, bookingsSnap, verificationSnap] =
+        await Promise.all([
+          getDocs(collection(db, "users")),
+          getDocs(collection(db, "bookings")),
+          getDocs(collection(db, "identityVerifications")),
+        ]);
 
-      setPassengers(
-        userSnapshot.docs
-          .map((item) => ({
-            id: item.id,
-            ...item.data(),
-          }))
-          .filter((user) => {
-            const data = user as Passenger;
-            return !data.role || data.role === "passenger";
-          }) as Passenger[]
+      const userList = usersSnap.docs
+        .map((item) => ({
+          id: item.id,
+          ...item.data(),
+        })) as Passenger[];
+
+      const passengerList = userList.filter(
+        (user) => !user.role || user.role === "passenger"
       );
 
+      const verificationMap: Record<string, Verification> = {};
+
+      verificationSnap.docs.forEach((item) => {
+        verificationMap[item.id] = item.data() as Verification;
+      });
+
+      setPassengers(passengerList);
       setBookings(
-        bookingSnapshot.docs.map((item) => item.data()) as Booking[]
+        bookingsSnap.docs.map((item) => ({
+          id: item.id,
+          ...item.data(),
+        })) as Booking[]
       );
-    } catch (err) {
-      console.error("ADMIN PASSENGERS LOAD ERROR:", err);
-      setError("Could not load passengers. Check admin login and Firestore permissions.");
+      setVerifications(verificationMap);
+      } catch (err: unknown) {
+      console.error("Passenger loading error:", err);
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not load passenger records."
+      );
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
-  useEffect(() => {
+useEffect(() => {
+  const timer = window.setTimeout(() => {
     void loadData();
-  }, [loadData]);
+  }, 0);
 
-  const bookingCounts = useMemo(() => {
-    const counts = new Map<string, number>();
+  return () => window.clearTimeout(timer);
+}, [loadData]);
 
-    bookings.forEach((booking) => {
-      if (booking.passengerId) {
-        counts.set(
-          booking.passengerId,
-          (counts.get(booking.passengerId) || 0) + 1
-        );
-      }
+  const counts = useMemo(() => {
+    const result = {
+      all: passengers.length,
+      pending: 0,
+      verified: 0,
+      rejected: 0,
+      unsubmitted: 0,
+    };
+
+    passengers.forEach((passenger) => {
+      const status = statusOf(
+        passenger,
+        verifications[passenger.id]
+      );
+
+      result[status as keyof typeof result]++;
     });
 
-    return counts;
-  }, [bookings]);
+    return result;
+  }, [passengers, verifications]);
 
   const filteredPassengers = useMemo(() => {
     const term = search.trim().toLowerCase();
 
     return passengers.filter((passenger) => {
-      const name = passenger.fullName || passenger.name || "";
-      const status = (passenger.accountStatus || "active").toLowerCase();
-      const matchesSearch = [
-        name,
-        passenger.email,
-        passenger.phone,
-        passenger.id,
-      ].some((value) => String(value || "").toLowerCase().includes(term));
+      const verification = verifications[passenger.id];
+      const status = statusOf(passenger, verification);
 
       const matchesFilter =
-        filter === "all" ||
-        (filter === "active" && status === "active") ||
-        (filter === "inactive" && status !== "active") ||
-        (filter === "verified" &&
-          ["verified", "approved"].includes(
-            (passenger.verificationStatus || passenger.verification || "").toLowerCase()
-          ));
+        filter === "all" || filter === status;
 
-      return matchesSearch && matchesFilter;
+      const matchesSearch =
+        !term ||
+        [
+          passenger.fullName,
+          passenger.name,
+          passenger.email,
+          passenger.phone,
+          passenger.id,
+        ]
+          .filter(Boolean)
+          .some((value) =>
+            String(value).toLowerCase().includes(term)
+          );
+
+      return matchesFilter && matchesSearch;
     });
-  }, [passengers, search, filter]);
+  }, [passengers, verifications, search, filter]);
 
-  const activeCount = passengers.filter(
-    (passenger) => (passenger.accountStatus || "active").toLowerCase() === "active"
-  ).length;
+  function bookingCount(uid: string) {
+    return bookings.filter(
+      (booking) =>
+        booking.passengerId === uid ||
+        booking.userId === uid
+    ).length;
+  }
 
-  const totalPassengerBookings = bookings.length;
+  async function openPassenger(passenger: Passenger) {
+    setSelected(passenger);
+    setDocumentUrls({});
+    setNotice("");
 
-  function formatDate(value: Passenger["createdAt"]) {
-    if (!value) return "Not available";
+    const verification = verifications[passenger.id];
+
+    if (!verification) return;
+
+    setLoadingDocuments(true);
 
     try {
-      let date: Date;
+      const user = auth.currentUser;
 
-      if (typeof value === "object" && "toDate" in value && value.toDate) {
-        date = value.toDate();
-      } else {
-        date = new Date(value as string | Date);
+      if (!user) throw new Error("Admin session expired. Sign in again.");
+
+      const token = await user.getIdToken();
+
+      const response = await fetch(
+        `${API}/api/admin/identity/${passenger.id}/images`,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        }
+      );
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.message || "Could not load documents.");
       }
 
-      return Number.isNaN(date.getTime())
-        ? "Not available"
-        : date.toLocaleDateString();
-    } catch {
-      return "Not available";
+      setDocumentUrls(result.images || {});
+    } catch (err: unknown) {
+      setNotice(
+        err instanceof Error ? err.message : "Could not load identity documents."
+      );
+    } finally {
+      setLoadingDocuments(false);
+    }
+  }
+
+  async function reviewPassenger(
+    decision: "verified" | "rejected"
+  ) {
+    if (!selected) return;
+
+    let reason = "";
+
+    if (decision === "rejected") {
+      reason =
+        window.prompt(
+          "Enter the reason for rejecting this verification:"
+        )?.trim() || "";
+
+      if (!reason) {
+        setNotice("A rejection reason is required.");
+        return;
+      }
+    } else {
+      const confirmed = window.confirm(
+        "Approve this passenger's identity verification?"
+      );
+
+      if (!confirmed) return;
+    }
+
+    setReviewing(true);
+    setNotice("");
+
+    try {
+      const user = auth.currentUser;
+
+      if (!user) throw new Error("Admin session expired. Sign in again.");
+
+      const token = await user.getIdToken();
+
+      const response = await fetch(
+        `${API}/api/admin/identity/${selected.id}/review`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ decision, reason }),
+        }
+      );
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.message || "Review failed.");
+      }
+
+      setNotice(result.message || "Review completed.");
+
+      await loadData(true);
+
+      setSelected(null);
+      setDocumentUrls({});
+    } catch (err: unknown) {
+      setNotice(
+        err instanceof Error ? err.message : "Could not complete review."
+      );
+    } finally {
+      setReviewing(false);
     }
   }
 
   return (
-    <AdminGate>
-      <main className="min-h-screen bg-[#F3F6FB] px-4 py-6 text-[#06152B] sm:px-6 lg:px-8">
-        <div className="mx-auto max-w-7xl">
-          <Link
-            href="/"
-            className="text-sm font-semibold text-[#1976D2] hover:underline"
-          >
-            ← Back to Dashboard
-          </Link>
-
-          <div className="mt-5 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-            <div>
-              <p className="text-xs font-bold tracking-[0.18em] text-[#1976D2]">
-                NETWORK MANAGEMENT
-              </p>
-              <h1 className="mt-1 text-3xl font-black">Passengers</h1>
-              <p className="mt-2 text-sm text-slate-500">
-                View passenger accounts and their booking activity.
-              </p>
-            </div>
-
-            <button
-              onClick={() => void loadData()}
-              disabled={loading}
-              className="rounded-xl bg-[#06152B] px-5 py-3 text-sm font-bold text-white disabled:opacity-50"
-            >
-              {loading ? "Refreshing..." : "Refresh Passengers"}
-            </button>
+    <main className="min-h-screen bg-slate-50 p-4 md:p-8">
+      <div className="mx-auto max-w-7xl">
+        <div className="mb-7 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-[0.2em] text-blue-700">
+              GodSpeed Mobility
+            </p>
+            <h1 className="mt-1 text-2xl font-black text-[#06152B] md:text-3xl">
+              Passenger Management
+            </h1>
+            <p className="mt-1 text-sm text-slate-500">
+              Manage passenger accounts and identity verification.
+            </p>
           </div>
 
-          <section className="mt-6 grid gap-4 sm:grid-cols-3">
-            {[
-              { label: "Passenger Accounts", value: passengers.length },
-              { label: "Active Accounts", value: activeCount },
-              { label: "Total Bookings", value: totalPassengerBookings },
-            ].map((item) => (
-              <div
-                key={item.label}
-                className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
-              >
-                <p className="text-sm font-medium text-slate-500">{item.label}</p>
-                <p className="mt-2 text-3xl font-black">{item.value.toLocaleString()}</p>
-              </div>
-            ))}
-          </section>
+          <button
+            onClick={() => loadData(true)}
+            disabled={refreshing}
+            className="rounded-xl bg-[#06152B] px-5 py-3 text-sm font-bold text-white disabled:opacity-50"
+          >
+            {refreshing ? "Refreshing..." : "Refresh records"}
+          </button>
+        </div>
 
-          {error && (
-            <div
-              role="alert"
-              className="mt-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+        {error && (
+          <div className="mb-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+            {error}
+          </div>
+        )}
+
+        {notice && (
+          <div className="mb-5 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-800">
+            {notice}
+          </div>
+        )}
+
+        <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-5">
+          {(
+            [
+              ["all", "All passengers"],
+              ["pending", "Pending"],
+              ["verified", "Verified"],
+              ["rejected", "Rejected"],
+              ["unsubmitted", "Not submitted"],
+            ] as [Filter, string][]
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              onClick={() => setFilter(key)}
+              className={`rounded-2xl border p-4 text-left transition ${
+                filter === key
+                  ? "border-blue-600 bg-blue-50"
+                  : "border-slate-200 bg-white hover:border-blue-300"
+              }`}
             >
-              {error}
-            </div>
-          )}
+              <p className="text-xs font-semibold text-slate-500">
+                {label}
+              </p>
+              <p className="mt-2 text-2xl font-black text-[#06152B]">
+                {counts[key]}
+              </p>
+            </button>
+          ))}
+        </div>
 
-          <section className="mt-6 flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row">
-            <input
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search name, email, phone or user ID..."
-              className="min-w-0 flex-1 rounded-xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-[#1976D2]"
-            />
+        <div className="mb-4">
+          <input
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Search name, email, phone or passenger ID..."
+            className="h-12 w-full rounded-xl border border-slate-200 bg-white px-4 text-sm outline-none focus:border-blue-500"
+          />
+        </div>
 
-            <select
-              value={filter}
-              onChange={(event) => setFilter(event.target.value)}
-              className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-[#1976D2]"
-            >
-              <option value="all">All passengers</option>
-              <option value="active">Active accounts</option>
-              <option value="inactive">Other account statuses</option>
-              <option value="verified">Verified passengers</option>
-            </select>
-          </section>
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+            <h2 className="font-black text-[#06152B]">
+              Passenger records
+            </h2>
+            <span className="text-xs text-slate-500">
+              {filteredPassengers.length} shown
+            </span>
+          </div>
 
           {loading ? (
-            <div className="mt-6 rounded-2xl bg-white p-12 text-center text-sm text-slate-500">
-              Loading passenger accounts...
+            <div className="p-10 text-center text-sm text-slate-500">
+              Loading passenger records...
             </div>
           ) : filteredPassengers.length === 0 ? (
-            <div className="mt-6 rounded-2xl border border-slate-200 bg-white px-6 py-16 text-center">
-              <p className="text-4xl">👤</p>
-              <h2 className="mt-4 text-xl font-extrabold">
-                {passengers.length === 0
-                  ? "No passenger accounts found"
-                  : "No matching passengers"}
-              </h2>
-              <p className="mt-2 text-sm text-slate-500">
-                {passengers.length === 0
-                  ? "Passenger profiles will appear here when available in Firestore."
-                  : "Try another search or filter."}
-              </p>
+            <div className="p-10 text-center text-sm text-slate-500">
+              No passengers found.
             </div>
           ) : (
-            <section className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            <div className="divide-y divide-slate-100">
               {filteredPassengers.map((passenger) => {
-                const name = passenger.fullName || passenger.name || "Unnamed passenger";
-                const accountStatus = passenger.accountStatus || "active";
-                const verification =
-                  passenger.verificationStatus ||
-                  passenger.verification ||
-                  "Not provided";
+                const verification = verifications[passenger.id];
+                const status = statusOf(passenger, verification);
 
                 return (
-                  <article
+                  <div
                     key={passenger.id}
-                    className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm"
+                    className="flex flex-col gap-4 p-5 md:flex-row md:items-center md:justify-between"
                   >
-                    <div className="flex items-start gap-3">
-                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#E8F1FB] text-xl font-black text-[#1976D2]">
-                        {name.charAt(0).toUpperCase()}
-                      </div>
+                    <div className="min-w-0">
+                      <h3 className="font-bold text-[#06152B]">
+                        {passenger.fullName ||
+                          passenger.name ||
+                          "Unnamed passenger"}
+                      </h3>
 
-                      <div className="min-w-0 flex-1">
-                        <h2 className="break-words text-lg font-extrabold">{name}</h2>
-                        <p className="mt-1 break-all text-xs text-slate-500">
-                          {passenger.email || "No email provided"}
-                        </p>
-                      </div>
+                      <p className="mt-1 break-all text-sm text-slate-500">
+                        {passenger.email || "No email"}
+                      </p>
 
-                      <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${
-                        accountStatus.toLowerCase() === "active"
-                          ? "bg-emerald-50 text-emerald-700"
-                          : "bg-slate-100 text-slate-600"
-                      }`}>
-                        {accountStatus.toUpperCase()}
-                      </span>
-                    </div>
+                      <p className="mt-1 text-xs text-slate-500">
+                        {passenger.phone || "No phone number"} ·{" "}
+                        {bookingCount(passenger.id)} booking(s)
+                      </p>
 
-                    <div className="mt-5 space-y-3">
-                      <div className="flex justify-between gap-3 text-sm">
-                        <span className="text-slate-500">Phone</span>
-                        <span className="break-words text-right font-semibold">
-                          {passenger.phone || "Not provided"}
-                        </span>
-                      </div>
-
-                      <div className="flex justify-between gap-3 text-sm">
-                        <span className="text-slate-500">Verification</span>
-                        <span className="text-right font-semibold">
-                          {verification}
-                        </span>
-                      </div>
-
-                      <div className="flex justify-between gap-3 text-sm">
-                        <span className="text-slate-500">Bookings</span>
-                        <span className="font-bold">
-                          {bookingCounts.get(passenger.id) || 0}
-                        </span>
-                      </div>
-
-                      <div className="flex justify-between gap-3 text-sm">
-                        <span className="text-slate-500">Joined</span>
-                        <span className="text-right font-semibold">
-                          {formatDate(passenger.createdAt)}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="mt-4 border-t border-slate-100 pt-3">
-                      <p className="break-all text-[10px] text-slate-400">
-                        User ID: {passenger.id}
+                      <p className="mt-1 text-xs text-slate-400">
+                        Joined: {dateText(passenger.createdAt)}
                       </p>
                     </div>
-                  </article>
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <Status value={status} />
+
+                      <button
+                        onClick={() => openPassenger(passenger)}
+                        className="rounded-xl bg-[#06152B] px-4 py-2.5 text-sm font-bold text-white"
+                      >
+                        View passenger
+                      </button>
+                    </div>
+                  </div>
                 );
               })}
-            </section>
+            </div>
           )}
         </div>
-      </main>
+
+        {selected && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/60 p-3 md:p-6">
+            <div className="my-auto max-h-[95vh] w-full max-w-3xl overflow-y-auto rounded-3xl bg-white shadow-2xl">
+              <div className="sticky top-0 z-10 flex items-center justify-between border-b bg-white p-5">
+                <div>
+                  <h2 className="text-lg font-black text-[#06152B]">
+                    Passenger details
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {selected.id}
+                  </p>
+                </div>
+
+                <button
+                  onClick={() => {
+                    setSelected(null);
+                    setDocumentUrls({});
+                  }}
+                  className="rounded-xl bg-slate-100 px-4 py-2 text-sm font-bold text-slate-700"
+                >
+                  Close
+                </button>
+              </div>
+
+              <div className="space-y-6 p-5">
+                <section>
+                  <h3 className="mb-3 font-black text-[#06152B]">
+                    Account information
+                  </h3>
+
+                  <div className="grid gap-3 rounded-2xl bg-slate-50 p-4 text-sm sm:grid-cols-2">
+                    <p>
+                      <span className="text-slate-500">Name:</span>{" "}
+                      <strong>
+                        {selected.fullName || selected.name || "—"}
+                      </strong>
+                    </p>
+                    <p>
+                      <span className="text-slate-500">Email:</span>{" "}
+                      <strong>{selected.email || "—"}</strong>
+                    </p>
+                    <p>
+                      <span className="text-slate-500">Phone:</span>{" "}
+                      <strong>{selected.phone || "—"}</strong>
+                    </p>
+                    <p>
+                      <span className="text-slate-500">Account:</span>{" "}
+                      <strong>{selected.accountStatus || "Active"}</strong>
+                    </p>
+                    <p>
+                      <span className="text-slate-500">Bookings:</span>{" "}
+                      <strong>{bookingCount(selected.id)}</strong>
+                    </p>
+                    <p>
+                      <span className="text-slate-500">Joined:</span>{" "}
+                      <strong>{dateText(selected.createdAt)}</strong>
+                    </p>
+                  </div>
+                </section>
+
+                <section>
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-black text-[#06152B]">
+                      Identity verification
+                    </h3>
+                    <Status
+                      value={statusOf(
+                        selected,
+                        verifications[selected.id]
+                      )}
+                    />
+                  </div>
+
+                  {!verifications[selected.id] ? (
+                    <div className="rounded-2xl bg-slate-50 p-5 text-sm text-slate-500">
+                      This passenger has not submitted identity documents.
+                    </div>
+                  ) : (
+                    <>
+                      <div className="mb-4 rounded-2xl bg-slate-50 p-4 text-sm">
+                        <p>
+                          <span className="text-slate-500">
+                            Document type:
+                          </span>{" "}
+                          <strong>
+                            {verifications[selected.id].documentType || "—"}
+                          </strong>
+                        </p>
+                        <p className="mt-2">
+                          <span className="text-slate-500">
+                            Submitted:
+                          </span>{" "}
+                          <strong>
+                            {dateText(
+                              verifications[selected.id].submittedAt
+                            )}
+                          </strong>
+                        </p>
+
+                        {verifications[selected.id].rejectionReason && (
+                          <p className="mt-2 text-red-700">
+                            Rejection reason:{" "}
+                            {verifications[selected.id].rejectionReason}
+                          </p>
+                        )}
+                      </div>
+
+                      {loadingDocuments ? (
+                        <div className="rounded-xl bg-slate-50 p-6 text-center text-sm text-slate-500">
+                          Loading private identity documents...
+                        </div>
+                      ) : (
+                        <div className="grid gap-4 sm:grid-cols-2">
+                          {Object.entries(documentUrls).map(
+                            ([key, url]) => (
+                              <div
+                                key={key}
+                                className="overflow-hidden rounded-2xl border border-slate-200"
+                              >
+                                <div className="bg-slate-100 px-3 py-2 text-xs font-bold capitalize text-slate-700">
+                                  {key.replace(/([A-Z])/g, " $1")}
+                                </div>
+                              <a href={url} target="_blank" rel="noreferrer">
+  <Image
+    src={url}
+    alt={key}
+    width={900}
+    height={600}
+    unoptimized
+    className="max-h-72 w-full bg-slate-50 object-contain"
+  />
+</a>
+                              
+                              </div>
+                            )
+                          )}
+                        </div>
+                      )}
+
+                      {!loadingDocuments &&
+                        Object.keys(documentUrls).length === 0 && (
+                          <p className="text-sm text-amber-700">
+                            No document images could be displayed. Check the
+                            backend response and Cloudinary access.
+                          </p>
+                        )}
+
+                      {statusOf(
+                        selected,
+                        verifications[selected.id]
+                      ) === "pending" && (
+                        <div className="mt-5 flex flex-col gap-3 sm:flex-row">
+                          <button
+                            disabled={reviewing || loadingDocuments}
+                            onClick={() => reviewPassenger("verified")}
+                            className="flex-1 rounded-xl bg-blue-700 px-5 py-3 font-bold text-white disabled:opacity-50"
+                          >
+                            {reviewing ? "Processing..." : "Approve passenger"}
+                          </button>
+
+                          <button
+                            disabled={reviewing}
+                            onClick={() => reviewPassenger("rejected")}
+                            className="flex-1 rounded-xl bg-red-600 px-5 py-3 font-bold text-white disabled:opacity-50"
+                          >
+                            Reject verification
+                          </button>
+                        </div>
+                      )}
+
+                      {statusOf(
+                        selected,
+                        verifications[selected.id]
+                      ) !== "pending" && (
+                        <p className="mt-4 text-xs text-slate-500">
+                          This verification has already been reviewed.
+                        </p>
+                      )}
+                    </>
+                  )}
+                </section>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </main>
+  );
+}
+
+export default function PassengersPage() {
+  return (
+    <AdminGate>
+      <PassengersContent />
     </AdminGate>
   );
 }
