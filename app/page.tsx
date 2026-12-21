@@ -6,6 +6,9 @@ import { useEffect, useState } from "react";
 import { collection, getCountFromServer } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import AdminGate from "@/components/AdminGate";
+import { signOut } from "firebase/auth";
+import { useRouter } from "next/navigation";
+import { auth } from "@/lib/firebase";
 
 const navigation = [
   { name: "Dashboard", href: "/", icon: "⌂" },
@@ -19,9 +22,16 @@ const navigation = [
   { name: "Support", href: "/support", icon: "?" },
   { name: "Staff", href: "/staff", icon: "♟" },
   { name: "Settings", href: "/settings", icon: "⚙" },
+  { name: "Change Password", href: "/change-password", icon: "🔐" },
 ];
 
 function Dashboard() {
+  const router = useRouter();
+
+async function handleLogout() {
+  await signOut(auth);
+  router.replace("/login");
+}
   const [drawerOpen, setDrawerOpen] = useState(false);
 const [stats, setStats] = useState({
   operators: 0,
@@ -203,6 +213,14 @@ useEffect(() => {
               Mobility Network
             </p>
           </div>
+
+  <button
+    onClick={handleLogout}
+    className="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-red-300 bg-red-500/10 hover:bg-red-500/20 transition font-semibold text-sm"
+  >
+    <span>↪</span>
+    Log Out
+  </button>
         </div>
       </aside>
 

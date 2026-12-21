@@ -2,7 +2,10 @@
 "use client";
 
 import { FormEvent, useState } from "react";
-import { signInWithEmailAndPassword } from "firebase/auth";
+import {
+  signInWithEmailAndPassword,
+  sendPasswordResetEmail,
+} from "firebase/auth";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 import { auth } from "@/lib/firebase";
@@ -14,6 +17,7 @@ export default function AdminLoginPage() {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
 
   async function handleLogin(event: FormEvent) {
     event.preventDefault();
@@ -40,6 +44,32 @@ export default function AdminLoginPage() {
       setLoading(false);
     }
   }
+
+  async function handleForgotPassword() {
+  if (!email.trim()) {
+    setError("Enter your admin email address first.");
+    return;
+  }
+
+  try {
+    setLoading(true);
+    setError("");
+
+    await sendPasswordResetEmail(auth, email.trim());
+
+    setError(
+      "If this email is registered, a password reset link will be sent."
+    );
+  } catch (error) {
+    console.error("PASSWORD RESET ERROR:", error);
+
+    setError(
+      "Unable to process the request. Check the email and try again."
+    );
+  } finally {
+    setLoading(false);
+  }
+}
 
   return (
     <main className="min-h-screen bg-[#06152B] flex items-center justify-center px-4 py-8">
@@ -120,16 +150,35 @@ export default function AdminLoginPage() {
                   Password
                 </label>
 
-                <input
-                  type="password"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  placeholder="Enter your password"
-                  autoComplete="current-password"
-                  className="w-full h-13 px-4 rounded-2xl border border-slate-200 bg-slate-50 text-[#06152B] outline-none transition focus:border-[#1976D2] focus:ring-4 focus:ring-[#1976D2]/10"
-                />
-              </div>
+                <div className="relative">
+  <input
+    type={showPassword ? "text" : "password"}
+    value={password}
+    onChange={(event) => setPassword(event.target.value)}
+    placeholder="Enter your password"
+    autoComplete="current-password"
+    className="w-full h-13 px-4 pr-20 rounded-2xl border border-slate-200 bg-slate-50 text-[#06152B] outline-none focus:border-[#1976D2]"
+  />
 
+  <button
+    type="button"
+    onClick={() => setShowPassword(!showPassword)}
+    className="absolute right-4 top-1/2 -translate-y-1/2 text-sm font-semibold text-[#1976D2]"
+  >
+    {showPassword ? "Hide" : "Show"}
+  </button>
+</div>
+
+ <div className="text-right mt-2">
+  <button
+    type="button"
+    onClick={handleForgotPassword}
+    disabled={loading}
+    className="text-sm font-semibold text-[#1976D2] hover:underline"
+  >
+    Forgot Password?
+  </button>
+</div>
               {/* ERROR */}
               {error && (
                 <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3">
